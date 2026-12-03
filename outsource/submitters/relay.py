@@ -75,7 +75,12 @@ class SubmitterRelay(SubmitterSlurm):
 
     def get_dbcfg(self, run_id):
         """Get the run configuration."""
-        dbcfg = RunConfig(self.context, run_id, ignore_processed=self.ignore_processed)
+        dbcfg = RunConfig(
+            self.context,
+            run_id,
+            ignore_processed=self.ignore_processed,
+            remove_heavy=self.remove_heavy,
+        )
         # Get the resources needed for each job
         dbcfg.resources_assignment(chunks_lists=self.chunks_lists[run_id])
         return dbcfg

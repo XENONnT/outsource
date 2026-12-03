@@ -11,6 +11,7 @@ import strax
 import straxen
 
 from outsource.utils import get_context, get_processing_order, get_chunk_number, SALTAX
+from outsource.utils import retry_database_queries
 from outsource.upload import upload_to_rucio
 
 from rframe.interfaces.mongo import MongoAggregation
@@ -19,6 +20,8 @@ from rframe.interfaces.mongo import MultiMongoAggregation
 # Allow disk use for mongo aggregation
 MongoAggregation.allow_disk_use = True
 MultiMongoAggregation.allow_disk_use = True
+# Repeat the queries when the database is unreachable
+retry_database_queries()
 
 logger = setup_logger("outsource", uconfig.get("Outsource", "logging_level", fallback="WARNING"))
 admix.clients._init_clients()

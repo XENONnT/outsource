@@ -78,6 +78,12 @@ if len(EU_ONLY_COUNTRIES) > 1:
 else:
     EU_ONLY_REQUIREMENTS = f'GLIDEIN_Country == "{EU_ONLY_COUNTRIES[0]}"'
 
+# The glideins of the European sites only start jobs which name their GLIDEIN_Site
+# in XENON_DESIRED_Sites, so the country requirement alone is not enough
+EU_ONLY_SITES = uconfig.getlist(
+    "Outsource", "eu_only_sites", fallback=["NIKHEF", "SURFsara", "CCIN2P3", "CNAF"]
+)
+
 RSE_SITE_MAP = {
     # "NIKHEF2_USERDISK": "NIKHEF",
     "NIKHEF2_USERDISK": "SURFsara",
@@ -117,7 +123,7 @@ class RunConfig:
 
     chunks_per_job = uconfig.getint("Outsource", "chunks_per_job", fallback=None)
 
-    def __init__(self, context, run_id, ignore_processed=False):
+    def __init__(self, context, run_id, ignore_processed=False, remove_heavy=True):
         self.rse_constraints: Dict[str, Any] = {}
         for rse in US_RSES:
             self.rse_constraints.setdefault(rse, {})
@@ -128,6 +134,7 @@ class RunConfig:
             if EU_ONLY and not SITE_ONLY:
                 self.rse_constraints[rse]["expr"] = EU_ONLY_REQUIREMENTS
                 self.rse_constraints[rse]["rank"] = EU_RANK
+                self.rse_constraints[rse]["sites"] = EU_ONLY_SITES
             if SITE_ONLY and rse in RSE_SITE_MAP:
                 self.rse_constraints[rse]["expr"] = f'GLIDEIN_Site == "{RSE_SITE_MAP[rse]}"'
                 self.rse_constraints[rse]["site"] = RSE_SITE_MAP[rse]
@@ -135,6 +142,9 @@ class RunConfig:
         self.context = context
         self.run_id = run_id
         self.ignore_processed = ignore_processed
+        # Whether the jobs remove each raw_records* chunk right after reading it,
+        # this decides how much raw_records* stays on disk in resources_assignment
+        self.remove_heavy = remove_heavy
 
         # Sometimes we do not do per-chunk processing
         self._per_chunk_data_types = get_clean_per_chunk_data_types(self.context)
@@ -402,14 +412,22 @@ class RunConfig:
 
             def get_disk(chunk_i, chunk_j):
                 sl = slice(chunk_i, chunk_j)
-                max_n = n_depends_on[sl].max()
+                if self.remove_heavy:
+                    # Only one chunk of raw_records* is on disk at a time
+                    max_n = n_depends_on[sl].max()
+                    # and it is already removed when the results are tarred
+                    raw_when_tarring = 0
+                else:
+                    # All downloaded chunks of raw_records* stay until the end of the job
+                    max_n = n_depends_on[sl].sum()
+                    raw_when_tarring = lower_raw * max_n
                 disk_ratio = dict()
                 disk_ratio["lower"] = np.max(
                     [
-                        # (max) raw_records* + uncompressed lower
+                        # raw_records* + uncompressed lower
                         lower_raw * max_n + (lower[sl] * n_depends_on[sl]).sum(),
-                        # uncompressed lower + compressed lower
-                        2 * (lower[sl] * n_depends_on[sl]).sum(),
+                        # uncompressed lower + compressed lower (+ raw_records* if kept)
+                        raw_when_tarring + 2 * (lower[sl] * n_depends_on[sl]).sum(),
                     ],
                     axis=0,
                 )
@@ -520,7 +538,10 @@ class RunConfig:
                     for prefix in ["", "combine_"]:
                         if prefix + md not in self.data_types[detector][label]:
                             continue
-                        usage = np.array(self.data_types[detector][label][prefix + md])
+                        # float, since the values set in the configuration are integers
+                        usage = np.array(
+                            self.data_types[detector][label][prefix + md], dtype=float
+                        )
                         usage *= _detector["redundancy"][md]
                         if md == "memory" and usage.max() > MAX_MEMORY:
                             raise ValueError(
@@ -612,6 +633,8 @@ class RunConfig:
                     exprs.append(self.rse_constraints[rse]["expr"])
                 if "site" in self.rse_constraints[rse]:
                     sites.append(self.rse_constraints[rse]["site"])
+                if "sites" in self.rse_constraints[rse]:
+                    sites.extend(self.rse_constraints[rse]["sites"])
                 if "rank" in self.rse_constraints[rse]:
                     ranks.append(self.rse_constraints[rse]["rank"])
         exprs = sorted(set(exprs))
@@ -623,7 +646,8 @@ class RunConfig:
             sites.append("NONE")
 
         final_expr = " || ".join(exprs)
-        desired_sites = ", ".join(sites)
+        # no space after the comma: the glideins split this list on "," only
+        desired_sites = ",".join(sites)
         ranks = " + ".join(ranks)
         return final_expr, desired_sites, ranks
 

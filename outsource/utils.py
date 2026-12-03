@@ -420,3 +420,80 @@ def get_resources_retry():
             "{resources})"
         )
     return resources_retry
+
+
+def retry_database_queries():
+    """Make the queries of the corrections database survive a short outage of the server.
+
+    A job queries the database when the context is set up and again each time the plugins of a
+    data type are set up, so a server which is unreachable for a few minutes otherwise fails a
+    job that already spent most of its time processing. The queries of rframe are wrapped to be
+    repeated on connection errors, database_tries times with database_retry_sleep seconds
+    in between.
+
+    """
+    import time
+    import functools
+    from pymongo.errors import AutoReconnect
+    from rframe.interfaces.mongo import MongoAggregation, MultiMongoAggregation
+
+    tries = uconfig.getint("Outsource", "database_tries", fallback=10)
+    sleep = uconfig.getint("Outsource", "database_retry_sleep", fallback=120)
+
+    def retry(method):
+        if getattr(method, "_outsource_retry", False):
+            return method
+
+        @functools.wraps(method)
+        def wrapper(*args, **kwargs):
+            for i in range(tries):
+                try:
+                    # The query is executed when the generator is consumed
+                    docs = list(method(*args, **kwargs))
+                    break
+                except AutoReconnect as e:
+                    if i == tries - 1:
+                        raise
+                    logger.warning(
+                        f"Database query failed ({type(e).__name__}), "
+                        f"try {i + 1}/{tries}. Sleeping {sleep} seconds."
+                    )
+                    time.sleep(sleep)
+            yield from docs
+
+        wrapper._outsource_retry = True
+        return wrapper
+
+    # MultiMongoAggregation.iter calls MongoAggregation.iter, so only the latter is repeated there
+    MongoAggregation.iter = retry(MongoAggregation.iter)
+    for cls in (MongoAggregation, MultiMongoAggregation):
+        for name in ("unique", "min", "max", "count"):
+            if hasattr(cls, name):
+                setattr(cls, name, _retry_call(getattr(cls, name), tries, sleep))
+
+
+def _retry_call(method, tries, sleep):
+    """Repeat a method which returns its result directly on connection errors."""
+    import time
+    import functools
+    from pymongo.errors import AutoReconnect
+
+    if getattr(method, "_outsource_retry", False):
+        return method
+
+    @functools.wraps(method)
+    def wrapper(*args, **kwargs):
+        for i in range(tries):
+            try:
+                return method(*args, **kwargs)
+            except AutoReconnect as e:
+                if i == tries - 1:
+                    raise
+                logger.warning(
+                    f"Database query failed ({type(e).__name__}), "
+                    f"try {i + 1}/{tries}. Sleeping {sleep} seconds."
+                )
+                time.sleep(sleep)
+
+    wrapper._outsource_retry = True
+    return wrapper
