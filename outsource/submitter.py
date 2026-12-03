@@ -14,6 +14,7 @@ from outsource.utils import get_to_save_data_types
 
 
 IMAGE_PREFIX = "/cvmfs/singularity.opensciencegrid.org/xenonnt/base-environment:"
+CUTAX_TARBALL_DIR = "/ospool/uc-shared/project/xenon/xenonnt/software/cutax"
 
 
 class Submitter:
@@ -74,6 +75,7 @@ class Submitter:
         self.xedocs_version = xedocs_version
 
         # Need to know whether used self-installed packages before assigning the workflow_id
+        self._check_admix()
         self._setup_packages()
 
         # Load from XENON_CONFIG
@@ -144,6 +146,24 @@ class Submitter:
             raise RuntimeError(f"Filename {_key} is still too long.")
         return _key
 
+    @staticmethod
+    def _check_admix():
+        """Check that admix is recent enough for the jobs.
+
+        The scripts executed by the jobs need admix.manager.HAVE_GFAL2. The jobs run in the same
+        environment as the submission, so an outdated admix is reported here instead of crashing
+        every job at import.
+
+        """
+        import admix
+
+        if not hasattr(admix.manager, "HAVE_GFAL2"):
+            raise RuntimeError(
+                f"admix {admix.__version__} at {admix.__file__} is too old: "
+                "admix.manager.HAVE_GFAL2 is needed by the jobs. "
+                "Please use a software environment with a more recent admix."
+            )
+
     def _setup_packages(self):
         """Get the list of user-installed packages."""
         package_names = uconfig.getlist("Outsource", "user_install_package", fallback=[])
@@ -183,6 +203,34 @@ class Submitter:
                 self.user_installed_packages = True
                 break
 
+    def _cutax_tarball_path(self):
+        """Find the tarball of the released cutax in the shared software area.
+
+        Two naming conventions exist: v3-0-0.tar.gz and cutax-3.0.0.tar.gz. If the shared area is
+        visible from here, a missing tarball is reported now instead of letting the stage-in job
+        of the workflow hang on it.
+
+        """
+        version = cutax.__version__
+        candidates = [
+            os.path.join(CUTAX_TARBALL_DIR, f"v{version.replace('.', '-')}.tar.gz"),
+            os.path.join(CUTAX_TARBALL_DIR, f"cutax-{version}.tar.gz"),
+        ]
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                return candidate
+        if os.path.isdir(CUTAX_TARBALL_DIR):
+            raise FileNotFoundError(
+                f"No tarball of cutax {version} found in {CUTAX_TARBALL_DIR}, "
+                f"looked for {[os.path.basename(c) for c in candidates]}."
+            )
+        # The shared area is not mounted on this host (e.g. when relaying the workflow),
+        # so the existence can not be checked here
+        self.logger.warning(
+            f"Can not check the existence of the cutax tarball, assuming {candidates[0]}."
+        )
+        return candidates[0]
+
     def make_tarballs(self):
         """Make tarballs of Ax-based packages if they are in editable user-installed mode."""
         os.makedirs(self.generated_dir, 0o755, exist_ok=True)
@@ -219,10 +267,7 @@ class Submitter:
                             "or patched by the software environment by CUTAX_LOCATION."
                         )
                     tarball = _tarball.tarball_name
-                    tarball_path = (
-                        "/ospool/uc-shared/project/xenon/xenonnt/software"
-                        f"/cutax/v{cutax.__version__.replace('.', '-')}.tar.gz"
-                    )
+                    tarball_path = self._cutax_tarball_path()
                 else:
                     continue
             self.user_install_package.append(package_name)
@@ -254,7 +299,12 @@ class Submitter:
 
     def get_dbcfg(self, run_id):
         """Get the run configuration."""
-        dbcfg = RunConfig(self.context, run_id, ignore_processed=self.ignore_processed)
+        dbcfg = RunConfig(
+            self.context,
+            run_id,
+            ignore_processed=self.ignore_processed,
+            remove_heavy=self.remove_heavy,
+        )
         # Get the resources needed for each job
         dbcfg.resources_assignment()
         return dbcfg
