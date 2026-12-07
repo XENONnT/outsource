@@ -16,7 +16,6 @@ from outsource.utils import (
     SALTAX,
 )
 
-
 LOWER_DISK = uconfig.getint("Outsource", "lower_disk", fallback=None)
 LOWER_MEMORY = uconfig.getint("Outsource", "lower_memory", fallback=None)
 COMBINE_DISK = uconfig.getint("Outsource", "combine_disk", fallback=None)
@@ -351,12 +350,10 @@ class RunConfig:
                         ].values()
                     )
                 )
-                itemsizes[_level] = np.array(
-                    [
-                        self.context.data_itemsize(data_type)
-                        for data_type in missing_data_types[_level]
-                    ]
-                )
+                itemsizes[_level] = np.array([
+                    self.context.data_itemsize(data_type)
+                    for data_type in missing_data_types[_level]
+                ])
 
             meta = coll.find_one({"number": self.run_id}, {"start": 1, "end": 1})
             total_seconds = (meta["end"] - meta["start"]).total_seconds()
@@ -542,7 +539,6 @@ class RunConfig:
         It is a simplified version of DB.get_rses, and faster to just go through RunDB.
 
         """
-
         for rse in uconfig.getlist("Outsource", "raw_records_rses"):
             for data in self.data:
                 if (
@@ -590,7 +586,6 @@ class RunConfig:
     @property
     def _exclude_sites(self):
         """Exclude sites from the user _dbcfgs file."""
-
         if not uconfig.has_option("Outsource", "exclude_sites"):
             return ""
 
@@ -602,7 +597,6 @@ class RunConfig:
 
     def _determine_target_sites(self, rses):
         """Given a list of RSEs, limit the runs for sites for those locations."""
-
         exprs = []
         sites = []
         ranks = []
